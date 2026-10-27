@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import AppKit
 import ApplicationServices
 import IOKit
 import CoreGraphics
@@ -36,6 +37,60 @@ class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
         }
     }
     
+    // MARK: - Menu bar items (Tray)
+
+    private static let ownBundleIDPrefix = "theboringteam.boringnotch"
+
+    /// Status items of every third-party app, read from each app's `AXExtrasMenuBar`.
+    /// Apple's own items (Wi-Fi, battery, clock) are left alone: they are not ours to move.
+    private func collectMenuBarItems(onlyPID: Int32? = nil) -> [(info: TrayMenuBarItem, element: AXUIElement)] {
+        guard AXIsProcessTrusted() else { return [] }
+        var found: [(info: TrayMenuBarItem, element: AXUIElement)] = []
+
+        for app in NSWorkspace.shared.runningApplications {
+            guard app.activationPolicy != .prohibited,
+                  let bundleID = app.bundleIdentifier,
+                  !bundleID.hasPrefix("com.apple."),
+                  !bundleID.hasPrefix(Self.ownBundleIDPrefix),
+                  onlyPID == nil || app.processIdentifier == onlyPID else { continue }
+
+            let axApp = AXUIElementCreateApplication(app.processIdentifier)
+            // A hung app must not stall the whole scan.
+            AXUIElementSetMessagingTimeout(axApp, 0.3)
+
+            var bar: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(axApp, "AXExtrasMenuBar" as CFString, &bar) == .success,
+                  let bar, CFGetTypeID(bar) == AXUIElementGetTypeID() else { continue }
+
+            var children: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(bar as! AXUIElement, kAXChildrenAttribute as CFString, &children) == .success,
+                  let items = children as? [AXUIElement] else { continue }
+
+            let appName = app.localizedName ?? bundleID
+            for (index, element) in items.enumerated() {
+                var title: CFTypeRef?
+                AXUIElementCopyAttributeValue(element, kAXTitleAttribute as CFString, &title)
+                let fallback = items.count > 1 ? "\(appName) \(index + 1)" : appName
+                let label = (title as? String).flatMap { $0.isEmpty ? nil : $0 } ?? fallback
+                let info = TrayMenuBarItem(pid: app.processIdentifier, index: index, bundleID: bundleID, appName: appName, label: label)
+                found.append((info, element))
+            }
+        }
+        return found.sorted { $0.info.appName.localizedCaseInsensitiveCompare($1.info.appName) == .orderedAscending }
+    }
+
+    @objc func listMenuBarItems(with reply: @escaping (Data?) -> Void) {
+        reply(try? JSONEncoder().encode(collectMenuBarItems().map(\.info)))
+    }
+
+    @objc func pressMenuBarItem(pid: Int32, index: Int, with reply: @escaping (Bool) -> Void) {
+        guard let match = collectMenuBarItems(onlyPID: pid).first(where: { $0.info.index == index }) else {
+            reply(false)
+            return
+        }
+        reply(AXUIElementPerformAction(match.element, kAXPressAction as CFString) == .success)
+    }
+
     private class KeyboardBrightnessClient {
         private static let keyboardID: UInt64 = 1
         private var clientInstance: NSObject?

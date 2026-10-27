@@ -241,6 +241,40 @@ final class XPCHelperClient: NSObject {
             return false
         }
     }
+
+    // MARK: - Menu bar items (Tray)
+
+    nonisolated func listMenuBarItems() async -> [TrayMenuBarItem] {
+        do {
+            let service = await MainActor.run {
+                ensureRemoteService()
+            }
+            let data: Data? = try await service.withContinuation { service, continuation in
+                service.listMenuBarItems { data in
+                    continuation.resume(returning: data)
+                }
+            }
+            guard let data else { return [] }
+            return (try? JSONDecoder().decode([TrayMenuBarItem].self, from: data)) ?? []
+        } catch {
+            return []
+        }
+    }
+
+    nonisolated func pressMenuBarItem(pid: Int32, index: Int) async -> Bool {
+        do {
+            let service = await MainActor.run {
+                ensureRemoteService()
+            }
+            return try await service.withContinuation { service, continuation in
+                service.pressMenuBarItem(pid: pid, index: index) { success in
+                    continuation.resume(returning: success)
+                }
+            }
+        } catch {
+            return false
+        }
+    }
 }
 
 extension Notification.Name {
